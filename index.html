@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Endless Runner — HTML5 Game</title>
+  <style>
+    :root{--bg:#0f1724;--ground:#111827;--accent:#06b6d4;--muted:#94a3b8;}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,'Helvetica Neue',Arial}
+    body{background:linear-gradient(180deg,var(--bg),#071024);display:flex;align-items:center;justify-content:center;color:#e6eef6}
+    #wrapper{width:100%;max-width:1100px;padding:20px;box-sizing:border-box}
+    .card{background:rgba(255,255,255,0.03);border-radius:12px;padding:14px;box-shadow:0 6px 18px rgba(2,6,23,0.6)}
+    header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+    h1{font-size:18px;margin:0}
+    .meta{display:flex;gap:12px;align-items:center}
+    .chip{background:rgba(255,255,255,0.03);padding:6px 10px;border-radius:999px;font-size:13px;color:var(--muted)}
+
+    /* Canvas container keeps aspect ratio */
+    .game-wrap{position:relative;width:100%;background:linear-gradient(180deg,#0b1220 0%, #071024 100%);border-radius:10px;overflow:hidden}
+    canvas{display:block;width:100%;height:auto;touch-action:none;background:transparent}
+
+    /* HUD overlays */
+    .hud{position:absolute;top:10px;left:10px;display:flex;gap:12px;align-items:center;pointer-events:none}
+    .score{background:rgba(0,0,0,0.35);padding:8px 12px;border-radius:8px;font-weight:600;font-size:16px}
+    .best{background:rgba(0,0,0,0.18);padding:6px 10px;border-radius:8px;font-size:13px;color:var(--muted)}
+
+    /* Controls (mobile) */
+    .controls{position:absolute;right:12px;bottom:12px;display:flex;gap:10px;pointer-events:auto}
+    .btn{background:linear-gradient(180deg,var(--accent),#0891b2);border:none;padding:12px 14px;border-radius:10px;color:#042027;font-weight:700;cursor:pointer;box-shadow:0 6px 18px rgba(6,182,212,0.12)}
+    .btn:active{transform:translateY(1px)}
+
+    /* Overlay (start/game over) */
+    .overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:linear-gradient(180deg,rgba(0,0,0,0.35),rgba(0,0,0,0.55));backdrop-filter: blur(4px);}
+    .panel{background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(255,255,255,0.01));padding:20px;border-radius:12px;text-align:center;min-width:260px}
+    .panel h2{margin:0 0 8px 0}
+    .muted{color:var(--muted);font-size:14px;margin-bottom:8px}
+    .small{font-size:13px;color:var(--muted)}
+
+    footer{margin-top:10px;text-align:center;color:var(--muted);font-size:13px}
+
+    @media (max-width:480px){h1{font-size:16px}.score{font-size:14px}.btn{padding:10px 12px}}
+  </style>
+</head>
+<body>
+  <div id="wrapper">
+    <div class="card">
+      <header>
+        <h1>Endless Runner — HTML5 Game</h1>
+        <div class="meta">
+          <div class="chip">Controls: Space / ↑ / Tap</div>
+          <div class="chip">Persistent high score</div>
+        </div>
+      </header>
+
+      <div class="game-wrap" id="gameWrap">
+        <canvas id="gameCanvas" width="800" height="400"></canvas>
+
+        <div class="hud">
+          <div class="score" id="score">Score: 0</div>
+          <div class="best" id="best">Best: 0</div>
+        </div>
+
+        <div class="controls">
+          <button class="btn" id="jumpBtn">JUMP</button>
+          <button class="btn" id="restartBtn">RESTART</button>
+        </div>
+
+        <div class="overlay" id="overlay" style="display:flex">
+          <div class="panel">
+            <h2>Endless Runner</h2>
+            <div class="muted">Press Space / ↑ or Tap to jump. Avoid obstacles. The longer you survive the higher your score.</div>
+            <div style="height:10px"></div>
+            <button class="btn" id="startBtn">Start Game</button>
+            <div class="small" style="margin-top:10px">Tip: hold jump for slightly higher jump</div>
+          </div>
+        </div>
+      </div>
+
+      <footer>Made by The saints.org Technologies.  Kind regards: 
+        <code>Meshack Kiboma </code> CEO and Founder (The saints.org Technologies)
+    </footer>
+    </div>
+  </div>
+
+  <script>
+
+  (function(){
+    // DOM
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const overlay = document.getElementById('overlay');
+    const startBtn = document.getElementById('startBtn');
+    const jumpBtn = document.getElementById('jumpBtn');
+    const restartBtn = document.getElementById('restartBtn');
+    const scoreEl = document.getElementById('score');
+    const bestEl = document.getElementById('best');
+
+    // Game constants (internal resolution)
+    const GAME_W = 800, GAME_H = 400;
+
+    // State
+    let lastTime = 0; // for dt
+    let acc = 0;
+    let gameSpeed = 4; // world scroll speed
+    let spawnTimer = 0;
+    let spawnInterval = 1500; // ms average
+    let obstacles = [];
+    let running = false;
+    let score = 0;
+    let best = parseInt(localStorage.getItem('endlessRunnerHighScore') || '0', 10);
+
+    bestEl.textContent = 'Best: ' + best;
+
+    // Player physics
+    const player = {
+      x: 120,
+      y: GAME_H - 80,
+      w: 36,
+      h: 48,
+      vy: 0,
+      jumpForce: -12.5,
+      grounded: true
+    };
+
+    const gravity = 0.65;
+    const groundY = GAME_H - 40;
+
+    // Resize logic: keep internal resolution fixed; CSS scales canvas
+    function resize() {
+      const ratio = window.devicePixelRatio || 1;
+      const vw = Math.min(window.innerWidth, document.getElementById('wrapper').clientWidth - 40);
+      const vh = window.innerHeight - 140; // rough allowance
+      const scale = Math.min(vw / GAME_W, vh / GAME_H);
+      canvas.style.width = Math.floor(GAME_W * scale) + 'px';
+      canvas.style.height = Math.floor(GAME_H * scale) + 'px';
+      canvas.width = Math.floor(GAME_W * ratio);
+      canvas.height = Math.floor(GAME_H * ratio);
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // Helpers
+    function randInt(min, max){ return Math.floor(Math.random()*(max-min+1))+min }
+
+    function spawnObstacle(){
+      const h = randInt(28, 64);
+      const w = randInt(18, 48);
+      const y = groundY - h;
+      const gapExtra = randInt(0, 320);
+      obstacles.push({x: GAME_W + 20 + gapExtra, y, w, h});
+    }
+
+    function resetGame(){
+      obstacles = [];
+      gameSpeed = 4;
+      spawnTimer = 0;
+      spawnInterval = 1200;
+      score = 0;
+      player.y = GAME_H - 80; player.vy = 0; player.grounded = true;
+    }
+
+    function startGame(){
+      resetGame();
+      running = true;
+      overlay.style.display = 'none';
+      lastTime = performance.now();
+      requestAnimationFrame(loop);
+    }
+
+    function endGame(){
+      running = false;
+      overlay.style.display = 'flex';
+      overlay.querySelector('.panel h2').textContent = 'Game Over';
+      overlay.querySelector('.muted').textContent = `Score: ${Math.floor(score)} — High: ${best}`;
+      // Save best
+      if(Math.floor(score) > best){
+        best = Math.floor(score);
+        localStorage.setItem('endlessRunnerHighScore', String(best));
+        bestEl.textContent = 'Best: ' + best;
+      }
+    }
+
+    // Input handling
+    let jumpHeld = false;
+    function jump(){
+      if(player.grounded){
+        player.vy = player.jumpForce;
+        player.grounded = false;
+      } else if(player.vy < 0){
+        // if still on upwards travel and holding, allow slightly higher jump
+        player.vy += -1.6; // small boost while holding
+      }
+    }
+
+    document.addEventListener('keydown', (e)=>{
+      if(e.code === 'Space' || e.code === 'ArrowUp'){
+        e.preventDefault();
+        jump();
+      } else if(e.code === 'KeyR' && !running){
+        startGame();
+      }
+    });
+
+    // Touch & mouse
+    canvas.addEventListener('pointerdown', (e)=>{ jumpHeld = true; jump(); });
+    canvas.addEventListener('pointerup', (e)=>{ jumpHeld = false; });
+    jumpBtn.addEventListener('pointerdown', (e)=>{ e.preventDefault(); jumpHeld = true; jump(); });
+    jumpBtn.addEventListener('pointerup', (e)=>{ jumpHeld = false; });
+    startBtn.addEventListener('click', startGame);
+    restartBtn.addEventListener('click', ()=>{ startGame(); overlay.style.display = 'none'; });
+
+    // Main loop
+    function loop(now){
+      const dt = Math.min(40, now - lastTime);
+      lastTime = now;
+
+      update(dt);
+      render();
+
+      if(running) requestAnimationFrame(loop);
+    }
+
+    function update(dt){
+      const s = dt / 16.666; // approximate frame scale
+
+      // increase difficulty slowly
+      gameSpeed += 0.0006 * dt; // tiny increase per ms
+
+      // spawn obstacles
+      spawnTimer += dt;
+      if(spawnTimer > spawnInterval){
+        spawnTimer = 0;
+        // randomize next interval a bit
+        spawnInterval = randInt(900, 1700);
+        spawnObstacle();
+      }
+
+      // update obstacles
+      for(let i = obstacles.length -1; i>=0; i--){
+        obstacles[i].x -= gameSpeed * s * 12; // multiply to tune feel
+        if(obstacles[i].x + obstacles[i].w < -50) obstacles.splice(i,1);
+      }
+
+      // player physics
+      player.vy += gravity * s;
+      player.y += player.vy * s;
+      if(player.y + player.h > groundY){
+        player.y = groundY - player.h;
+        player.vy = 0; player.grounded = true;
+      }
+
+      // score
+      score += 0.025 * dt * (1 + (gameSpeed-4)/8);
+      scoreEl.textContent = 'Score: ' + Math.floor(score);
+
+      // collision detection (AABB)
+      for(const ob of obstacles){
+        if(rectIntersect(player.x, player.y, player.w, player.h, ob.x, ob.y, ob.w, ob.h)){
+          endGame();
+          break;
+        }
+      }
+    }
+
+    function rectIntersect(x1,y1,w1,h1,x2,y2,w2,h2){
+      return !(x2 > x1 + w1 || x2 + w2 < x1 || y2 > y1 + h1 || y2 + h2 < y1);
+    }
+
+    // Render
+    function render(){
+      // clear
+      ctx.clearRect(0,0,GAME_W,GAME_H);
+
+      // background gradient
+      const g = ctx.createLinearGradient(0,0,0,GAME_H);
+      g.addColorStop(0,'#071026'); g.addColorStop(1,'#02111a');
+      ctx.fillStyle = g;
+      ctx.fillRect(0,0,GAME_W,GAME_H);
+
+      // sun / parallax
+      ctx.fillStyle = '#0ea5a4';
+      ctx.beginPath(); ctx.ellipse(GAME_W - 120, 80, 36, 36, 0, 0, Math.PI*2); ctx.fill();
+
+      // ground
+      ctx.fillStyle = '#0b1220';
+      ctx.fillRect(0, groundY, GAME_W, GAME_H - groundY);
+      // ground pattern lines
+      ctx.strokeStyle = 'rgba(255,255,255,0.02)'; ctx.lineWidth = 1;
+      for(let x=0;x<GAME_W;x+=24) { ctx.beginPath(); ctx.moveTo(x, groundY+2); ctx.lineTo(x+12, GAME_H-6); ctx.stroke(); }
+
+      // obstacles
+      for(const ob of obstacles){
+        ctx.fillStyle = '#e11d48';
+        roundRect(ctx, ob.x, ob.y, ob.w, ob.h, 6, true, false);
+      }
+
+      // player
+      ctx.fillStyle = '#06b6d4';
+      roundRect(ctx, player.x, player.y, player.w, player.h, 6, true, false);
+
+      // small shadow
+      ctx.fillStyle = 'rgba(2,6,23,0.4)';
+      ctx.beginPath(); ctx.ellipse(player.x + player.w/2, groundY + 6, player.w*0.6, 6, 0, 0, Math.PI*2); ctx.fill();
+
+    }
+
+    // utility: rounded rect
+    function roundRect(ctx, x, y, w, h, r, fill, stroke){
+      if(typeof r === 'undefined') r=6; if(typeof stroke === 'undefined') stroke=true;
+      ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
+      if(fill) ctx.fill(); if(stroke) ctx.stroke();
+    }
+
+    // initial paint & start-up
+    (function init(){
+      // paint a paused preview frame
+      render();
+      overlay.style.display = 'flex';
+      overlay.querySelector('.panel h2').textContent = 'Endless Runner';
+      overlay.querySelector('.muted').textContent = 'Press Space / ↑ or Tap to jump. Avoid obstacles.';
+    })();
+
+    // Accessibility: allow keyboard focus on buttons
+    startBtn.tabIndex = 0;
+
+  })();
+  </script>
+</body>
+</html>
